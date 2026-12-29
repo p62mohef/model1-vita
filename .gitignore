@@ -1,0 +1,26 @@
+# Sólo entra lo que está en esta lista: ni ROMs, ni VPK, ni código sacado de ellas, ni capturas de los juegos
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LEEME.md
+!/CREDITOS.md
+!/build.sh
+!/patches/
+!/tests/
+!/vita/
+!/games/
+!/roms/
+/roms/*
+!/roms/LEEME.txt
+/games/netmerc_map.txt
+/vita/ui/fotos/
+/vita/ui/foto_*.z
+*.zip
+*.bin
+*.vpk
+*.sav
+*.dip
+*.raw
+*.log
+__pycache__/
