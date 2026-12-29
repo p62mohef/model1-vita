@@ -16,7 +16,7 @@ struct gxm_out final : model1_gpu_out
 	bool layers_in_cdram = false;
 
 	static constexpr int BLOCKS = 5, BLOCK = W / BLOCKS, TEXT_H = 12, EXTRA = 64;
-	struct image_corner { float x, y, z, u, v; };
+	using image_corner = texel;
 
 	SceGxmContext *ctx = nullptr;
 	SceGxmRenderTarget *target = nullptr;
@@ -27,7 +27,7 @@ struct gxm_out final : model1_gpu_out
 	SceGxmVertexProgram *v_colour = nullptr, *v_image = nullptr;
 	SceGxmFragmentProgram *f_colour = nullptr, *f_by_alpha = nullptr, *f_layer = nullptr, *f_alpha = nullptr;
 	const SceGxmProgramParameter *wvp_colour = nullptr, *wvp_image = nullptr;
-	SceGxmTexture layer_tex[10], alpha_tex[ALPHAS], text_tex;
+	SceGxmTexture layer_tex[10], map_tex[5], alpha_tex[ALPHAS], text_tex;
 	uint16_t *index = nullptr;
 	image_corner *mesh = nullptr, *extra = nullptr;
 	uint32_t *text_px = nullptr;
@@ -172,11 +172,19 @@ struct gxm_out final : model1_gpu_out
 			for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) alphas[i][y * W + x] = i == CHECKER && (x ^ y) & 1 ? 0 : 255;
 			image(alpha_tex[i], alphas[i], SCE_GXM_TEXTURE_FORMAT_U8_RRRR, W, H, false);
 		}
+		for (int i = 0; i < 5; i++) {                     // (seldom written)
+			const int w = i < 4 ? MAP_W : SKY_W, h = i < 4 ? MAP_H : SKY_H;
+			maps[i] = static_cast<uint32_t *>(memory(VIDEO, size_t(w) * h * 4));
+			if (!maps[i]) return false;
+			std::fill_n(maps[i], size_t(w) * h, 0xff000000);
+			image(map_tex[i], maps[i], SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB, w, h, true);
+		}
+		texels = static_cast<texel *>(memory(PLAIN, size_t(STRIPS) * 4 * sizeof(texel)));
 		text_px = static_cast<uint32_t *>(memory(PLAIN, W * 16 * 4));
 		index = static_cast<uint16_t *>(memory(PLAIN, 16384 * 6 * 2));
 		mesh = static_cast<image_corner *>(memory(PLAIN, size_t(BLOCKS) * H * 4 * sizeof(image_corner)));
 		extra = static_cast<image_corner *>(memory(PLAIN, EXTRA * 4 * sizeof(image_corner)));
-		if (!text_px || !index || !mesh || !extra) return false;
+		if (!texels || !text_px || !index || !mesh || !extra) return false;
 		memset(text_px, 0, W * 16 * 4);
 		image(text_tex, text_px, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, W, 16, false);
 		for (int i = 0; i < 16384; i++) { static const int K[6] = { 0, 1, 2, 0, 2, 3 }; for (int k = 0; k < 6; k++) index[i * 6 + k] = uint16_t(i * 4 + K[k]); }
@@ -267,6 +275,13 @@ struct gxm_out final : model1_gpu_out
 				y = end;
 			}
 		}
+	}
+	void strips(int which, int first, int count) override
+	{
+		use(true, f_layer);
+		sceGxmSetFragmentTexture(ctx, 0, &map_tex[which]);
+		sceGxmSetVertexStream(ctx, 0, texels + size_t(first) * 4);
+		ok(sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, index, count * 6), "sceGxmDraw");
 	}
 	void end() override
 	{

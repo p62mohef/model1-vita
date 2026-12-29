@@ -642,9 +642,15 @@ static void play(model1 &m, const std::string &game, bool demo, int shape, bool 
 	}
 	uint32_t kept = service::settings_mark(m), last_mark = kept;
 	bool was_open = false, held3 = false;     // SELECT + CIRCLE: the test menu
-	std::atomic<int> shown{0};
 	m1_mutex status_mu;
-	char status[128] = "";
+	char status[128] = "";                // the line over the picture's foot: only for what's just been changed, and the test menu's keys
+	const char *told = "";                // what's just been changed, and until when it's said
+	uint64_t told_until = 0;
+	const auto tell = [&](const char *what) {
+		told = what; told_until = now_us() + 2500000;
+		if (FILE *p = demo ? nullptr : fopen("ux0:data/model1/perf.txt", "a")) { fprintf(p, "* %s\n", what); fclose(p); }
+	};
+	static const char *const SHAPE_NAMES[] = { "Imagen: 4:3 original (496x384)", "Imagen: 720x384 ampliada", "Imagen: nativa, 960x544" };
 	bool held = false;                    // SELECT + SQUARE: the next shape
 	bool extras = false, held2 = false;   // SELECT + TRIANGLE: the repo's extra detail (detail.h)
 	int by_gpu = 0;                       // pictures
@@ -671,7 +677,7 @@ static void play(model1 &m, const std::string &game, bool demo, int shape, bool 
 			if (by_gpu == 40) gpu_trying(false);
 		}
 		if (all_shown < 3) step("picture shown");
-		shown++; all_shown++;
+		all_shown++;
 		if (m.picture_started) pic_took = (pic_took * 7 + unsigned(now_us() - m.picture_started)) / 8;
 	};
 	m.picture_begin = [&] { if (g_gpu) g_gpu->idle(); if (clear) { clear_screen(); clear--; } };
@@ -681,9 +687,8 @@ static void play(model1 &m, const std::string &game, bool demo, int shape, bool 
 	step("shape %d, picture %dx%d", shape, m.frame_w(), m.frame_h());
 	constexpr double FRAME_US = 656.0 * 424.0 / 16.0;
 	double due = double(now_us());
-	int skipped = 0, frames = 0;
+	int skipped = 0;
 	uint64_t heard = 14695981039346656037ull, loud = 0;   // the sound's mark, as tests/game_test.cpp's
-	uint64_t since = now_us();
 	// The game's speed comes first. With the last picture done, another one costs this thread little (the other
 	// cores make it): one in two frames at least. Being made yet, only if there's time to wait for its end, or
 	// after six frames without.
@@ -708,13 +713,17 @@ static void play(model1 &m, const std::string &game, bool demo, int shape, bool 
 		SceCtrlData pad;
 		sceCtrlPeekBufferPositive(0, &pad, 1);
 		const bool change = (pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_SQUARE)) == (SCE_CTRL_SELECT | SCE_CTRL_SQUARE);
-		if (change && !held) { shape = set_shape(m, (shape + 2) % 3); clear = 3; }
+		if (change && !held) { shape = set_shape(m, (shape + 2) % 3); clear = 3; tell(SHAPE_NAMES[shape]); }
 		held = change;
 		const bool swap = (pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_RTRIGGER)) == (SCE_CTRL_SELECT | SCE_CTRL_RTRIGGER);
-		if (swap && !held4 && g_gpu && !simple) { m.finish_picture(); m.picture_gpu = m.picture_gpu ? nullptr : g_gpu.get(); }
+		if (swap && !held4) {
+			if (!g_gpu || simple) tell("La GPU no se puede usar: dibuja la CPU");
+			else if (shape != AT_NATIVE) tell("La GPU solo dibuja la imagen nativa (SELECT + cuadrado)");
+			else { m.finish_picture(); m.picture_gpu = m.picture_gpu ? nullptr : g_gpu.get(); tell(m.picture_gpu ? "Dibuja la GPU" : "Dibuja la CPU"); }
+		}
 		held4 = swap;
 		const bool detail = has_detail(game) && (pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_TRIANGLE)) == (SCE_CTRL_SELECT | SCE_CTRL_TRIANGLE);
-		if (detail && !held2) { extras = !extras; set_detail(m, game, extras); }
+		if (detail && !held2) { extras = !extras; set_detail(m, game, extras); tell(extras ? "Detalle extra: si (mas lento)" : "Detalle extra: no"); }
 		held2 = detail;
 		if (script) {
 			const auto in = script->frame(f, m);
@@ -777,7 +786,6 @@ static void play(model1 &m, const std::string &game, bool demo, int shape, bool 
 			else g_snd_lost += m.m_audio_out.size() / 2;
 		}
 		m.m_audio_out.clear();
-		frames++;
 		if (demo && f % 500 == 0) {
 			m.finish_picture();
 			const double s = (now_us() - noted) / 1e6;
@@ -811,13 +819,13 @@ static void play(model1 &m, const std::string &game, bool demo, int shape, bool 
 				part.tries++; part.naps += double(now_us() - t0);
 			}
 		}
-		if (now_us() - since >= 1000000) {
-			const double s = (now_us() - since) / 1e6;
+		const char *const line = now_us() < told_until ? told : !tests.on ? "" : tests.wait ? "El menu TEST se abre enseguida..."
+			: "TEST: abajo mueve, X elige, EXIT guarda. SELECT + circulo: volver a los botones del juego";
+		if (strcmp(line, status)) {
+			m.finish_picture();
 			std::lock_guard<m1_mutex> l(status_mu);
-			snprintf(status, sizeof status, "speed %3.0f%%  pictures %4.1f/s ", frames / s / 57.5 * 100, shown.exchange(0) / s);
-			if (tests.on) snprintf(status, sizeof status, "%s", tests.wait ? "The TEST menu opens in a moment..." : "TEST: down moves, X chooses, EXIT saves. SELECT+O: buttons back to the game");
-			frames = 0;
-			since = now_us();
+			snprintf(status, sizeof status, "%s", line);
+			clear = 3;                    // (the line before may be where there's no picture)
 		}
 		if (probing && now_us() - part_since >= 10000000) {
 			const double s = (now_us() - part_since) / 1e6, n = 1000.0 * std::max(1, part.frames), all = 1000.0 * std::max(1, part.frames + part.timed);

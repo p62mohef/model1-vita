@@ -27,7 +27,7 @@ Sin ROMs hace la prueba de núcleos y una autocomprobación.
 Si un juego se cierra: `log.txt` dice hasta dónde llegó. Para acotar el fallo, en el menú mantén **L** al pulsar X (sin código recompilado) o **R** (un solo núcleo y 4:3); las dos van lentas.
 
 ## Imagen
-Select+cuadrado cambia entre tres modos:
+Jugando, Select+cuadrado cambia entre tres modos (un aviso abajo dice cuál, un par de segundos):
 - **Nativo**: el 3D se dibuja a 960x544, los píxeles de la pantalla. El 2D se amplía suavizado.
 - **720x384**: la misma vista ancha con menos píxeles; la pantalla la amplía.
 - **4:3 original**: 496x384.
@@ -66,11 +66,11 @@ Se guarda en `ux0:data/model1/<juego>.sav` (EEPROM y RAM con pila) y `<juego>.di
 
 ## La GPU
 
-En el modo nativo la imagen la pinta el chip gráfico (`vita/gpu_out.h`: lo que se le pide; `vita/gpu_picture.inl`: cómo se traduce la imagen; `vita/gxm.h`: sceGxm; `vita/gxp.h`: los shaders de vita2d). Las capas son texturas que él mezcla, y los polígonos, trapecios con los mismos bordes que el relleno por CPU. La CPU sigue preparando el 3D, ensanchando lo que cambia de las capas y calculando las esquinas.
+En el modo nativo la imagen la pinta el chip gráfico (`vita/gpu_out.h`: lo que se le pide; `vita/gpu_picture.inl`: cómo se traduce la imagen; `vita/gxm.h`: sceGxm; `vita/gxp.h`: los shaders de vita2d). Las capas son texturas que él mezcla; los fondos que se desplazan (Virtua Racing, Virtua Fighter) los guarda enteros y sólo los coloca, fila a fila, en vez de rehacerlos en cada imagen; y los polígonos son trapecios con los mismos bordes que el relleno por CPU. La CPU sigue preparando el 3D, ensanchando lo que cambia de las capas y calculando las esquinas.
 
-- **Select+R** cambia entre GPU y CPU jugando.
+- **Select+R** cambia entre GPU y CPU jugando, sólo en el modo nativo; un aviso abajo dice cuál dibuja. La imagen es casi la misma (el cielo, algo más suave con la GPU): lo que cambia es la fluidez.
 - Al arrancar dibuja una imagen de prueba y la comprueba. Si no sale bien (y entonces guarda `gpu_test.raw`, y Select+R la activa igualmente), o si la vez anterior la app se cayó probándola (`gpu.try`), esa vez pinta la CPU, y `perf.txt` lo dice ("Graphics chip").
-- `tests/gpu_soft.h` hace de GPU en el PC: `GPU=1` y `GPU=2` en `game_test ... pic` guardan las imágenes de cada camino para compararlas. Sólo cambian píxeles sueltos en los bordes. Los otros dos modos de pantalla y los extras del repo los pinta la CPU.
+- `tests/gpu_soft.h` hace de GPU en el PC: `GPU=1` y `GPU=2` en `game_test ... pic` guardan las imágenes de cada camino para compararlas. Sólo cambian píxeles sueltos en los bordes, y los fondos que se desplazan, que salen algo más suaves. Los otros dos modos de pantalla y los extras del repo los pinta la CPU.
 
 ## Núcleos
 0: placa principal (V60, coprocesador 3D), las capas 2D y una copia de la lista 3D. 1 y 2: con esa copia preparan el 3D (repartido por objetos) y dibujan la imagen, mientras el juego calcula el fotograma siguiente. Sonido: en el 3 si el sistema lo permite; si no, en el 2, con prioridad sobre el dibujo. Quien tiene que esperar a otro ayuda a dibujar. La velocidad del juego va antes que las imágenes: si no da tiempo, se salta alguna.

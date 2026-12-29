@@ -11,10 +11,13 @@ struct gpu_soft final : model1_gpu_out
 	std::vector<uint8_t> a;
 	std::vector<corner> c;
 	std::vector<uint8_t> img[ALPHAS];
-	std::vector<uint32_t> lay[10];
+	std::vector<uint32_t> lay[10], map[5];
+	std::vector<texel> t;
 	const float *v = nullptr;
-	gpu_soft() : px(W * H), a(W * H), c(QUADS * 4)
+	gpu_soft() : px(W * H), a(W * H), c(QUADS * 4), t(STRIPS * 4)
 	{
+		texels = t.data();
+		for (int i = 0; i < 5; i++) { map[i].assign(i < 4 ? MAP_W * MAP_H : SKY_W * SKY_H, 0xff000000); maps[i] = map[i].data(); }
 		corners = c.data();
 		for (int i = 0; i < ALPHAS; i++) { img[i].assign(W * H, 0); alphas[i] = img[i].data(); }
 		for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) img[CHECKER][y * W + x] = (x ^ y) & 1 ? 0 : 255;
@@ -65,6 +68,26 @@ struct gpu_soft final : model1_gpu_out
 			uint32_t &d = px[y * W + x], o = 0;
 			for (int s = 0; s < 3; s++) o |= uint32_t(std::min(255.0, t[s] + (d >> (s * 8) & 255) * t[3] / 255 + 0.5)) << (s * 8);
 			d = o;
+		}
+	}
+	void strips(int which, int first, int count) override
+	{
+		const int w = which < 4 ? MAP_W : SKY_W, h = which < 4 ? MAP_H : SKY_H;
+		for (int i = first; i < first + count; i++) {
+			const texel &a = texels[i * 4], &b = texels[i * 4 + 2];
+			for (int y = std::max(0, int(std::ceil(a.y - 0.5))); y < std::min<double>(H, b.y - 0.5 + 1e-9) && y + 0.5 < b.y; y++)
+				for (int x = std::max(0, int(std::ceil(a.x - 0.5))); x < W && x + 0.5 < b.x; x++) {
+					const double u = (a.u + (b.u - a.u) * (x + 0.5 - a.x) / (b.x - a.x)) * w - 0.5, v = (a.v + (b.v - a.v) * (y + 0.5 - a.y) / (b.y - a.y)) * h - 0.5;
+					const int c = int(std::floor(u)), r = int(std::floor(v));
+					const double fu = std::floor((u - c) * 64) / 64, fv = std::floor((v - r) * 64) / 64;      // (as the console's: gxm.h)
+					const auto at = [&](int yy, int xx) { return maps[which][std::clamp(yy, 0, h - 1) * w + std::clamp(xx, 0, w - 1)]; };
+					const uint32_t p[4] = { at(r, c), at(r, c + 1), at(r + 1, c), at(r + 1, c + 1) };
+					double q[4];
+					for (int s = 0; s < 4; s++) q[s] = ((p[0] >> (s * 8) & 255) * (1 - fu) + (p[1] >> (s * 8) & 255) * fu) * (1 - fv) + ((p[2] >> (s * 8) & 255) * (1 - fu) + (p[3] >> (s * 8) & 255) * fu) * fv;
+					uint32_t &d = px[y * W + x], o = 0;
+					for (int s = 0; s < 3; s++) o |= uint32_t(std::min(255.0, q[s] + (d >> (s * 8) & 255) * q[3] / 255 + 0.5)) << (s * 8);
+					d = o;
+				}
 		}
 	}
 	void end() override {}

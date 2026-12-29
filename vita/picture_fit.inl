@@ -380,7 +380,7 @@ void model1::note_backdrop(int layer)
 		if (!p.empty) m_pic_ops.push_back(o);
 		return;
 	}
-	p.made = false;
+	p.made = false; p.sky = nullptr;
 	p.kept = p.empty = true; p.revision = revision; p.stretch = stretch; p.wide = m_wide_frame;
 	const uint32_t *const pens = m_pens;
 	auto &pieces = p.pieces;
@@ -496,10 +496,12 @@ void model1::note_sky()
 	p.kept = p.made = false;
 	p.first.fill(0);
 	p.side[0].fill(KEY); p.side[1].fill(KEY);
+	p.sky = nullptr;
 	m_sky_plan = &p;
 	draw_sky(m_sky_layer, 0, 0);
 	m_sky_plan = nullptr;
 	if (p.pieces.empty()) return;
+	p.sky = m_sky_scaled.data(); p.sky_rows = int(m_sky_scaled.size() / 2048); p.sky_gen = m_sky_gen;
 	p.first[SCREEN_H] = int(p.pieces.size());
 	for (int y = 0; y < SCREEN_H; y++) {
 		p.some[y] = p.first[y] < p.first[y + 1] ? ~0ull : 0;

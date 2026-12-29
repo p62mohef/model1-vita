@@ -2359,3 +2359,42 @@ edit('src/machine/model1.h', ('#include "audio_async.h"\n', '#include "audio_asy
 	void gpu_free(const picture_op &o, int y0, int y1, bool checker);
 	void draw_gpu();
 """))
+# ... and the backdrops that scroll, from the maps it keeps
+edit('src/machine/model1.h',
+ ('		bool made = false, made_as = false;               // its image', '		const uint32_t *sky = nullptr;                    // a panorama (2048 across): it, its rows and its making\n		int sky_rows = 0;\n		uint64_t sky_gen = 0;\n		bool strips = false;                              // drawn from the chip\'s maps\n		bool made = false, made_as = false;               // its image'),
+ ('	void draw_gpu();\n', """	void draw_gpu();
+	struct gpu_map_job { int map, y0, y1; const uint32_t *sky; };
+	std::vector<gpu_map_job> m_gpu_map_jobs;
+	std::pair<uint64_t, uint64_t> m_gpu_map_rows[4][64]{};     // each row of tiles there: which making of it, and of its colours
+	uint64_t m_gpu_sky_gen = ~0ull;
+	bool strips_do(const backdrop_plan &p, bool stretch) const;
+	void note_strips(const backdrop_plan &p);
+	void make_map(const gpu_map_job &j);
+	template <class BOX> int draw_strips(const picture_op &o, int first, BOX box);
+"""))
+edit('src/machine/s24tile.h',
+ ('		tile_row &tiles = m_tile_rows[l][ty];\n', '		tile_row &tiles = m_tile_rows[l][ty];\n		m_row_changes[l][ty]++;\n'),
+ ('	tile_row m_tile_rows[4][64]{};\n', '	tile_row m_tile_rows[4][64]{};\n	uint32_t m_row_changes[4][64]{};\n'),
+ ('	bool split(int layer) const {', """	// A row of tiles' map and place in it, how many times it has changed, and a map's rows of pens
+	std::pair<int, int> place(const tile_row *t) const { const int i = int(t - &m_tile_rows[0][0]); return { i >> 6, i & 63 }; }
+	uint32_t row_changes(int map, int ty) const { return m_row_changes[map][ty]; }
+	const uint16_t *map_row(int map, int y) const { return &pix[map][size_t(y) * 512]; }
+	bool split(int layer) const {"""))
+
+# Each car's faces ordered on a thread of its own: a car's order looks at nothing of the others'
+edit('src/machine/model1_video.cpp',
+ ('	for (const auto &[group, indices] : groups) {\n		if (indices.size() < 2) continue;\n', """	std::vector<const std::pair<const uint16_t, std::vector<int>> *> to_order;
+	for (const auto &g : groups) if (g.second.size() >= 2) to_order.push_back(&g);
+	const bool alone = to_order.size() < 2;
+	const auto order_group = [&](int which) {
+		const uint16_t group = to_order[which]->first;
+		const std::vector<int> &indices = to_order[which]->second;
+"""),
+ ('		const int shares = faces.size() < 48 ? 1 : SHARES;\n', '		const int shares = !alone || faces.size() < 48 ? 1 : SHARES;\n'),
+ ('if (pairs(share, &any, wrong)) any = true; });\n		if (!any) continue;\n', 'if (pairs(share, &any, wrong)) any = true; });\n		if (!any) return;\n'),
+ ('cyclic part ordering for group %u\\n", unsigned(group));\n			continue;\n', 'cyclic part ordering for group %u\\n", unsigned(group));\n			return;\n'),
+ ('		for (size_t i = 0; i < indices.size(); i++) ind[indices[i]] = ordered[i];\n	}\n', """		for (size_t i = 0; i < indices.size(); i++) ind[indices[i]] = ordered[i];
+	};
+	if (alone) { if (!to_order.empty()) order_group(0); }
+	else parallel_jobs(int(to_order.size()), order_group);
+"""))

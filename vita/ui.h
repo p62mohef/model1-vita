@@ -130,7 +130,7 @@ inline void menu(art &a, const std::vector<entry> &games, int at, const std::str
 	int x = write(a.small, 64, 501, "Jugar", SOFT) + 30;
 	put(a.square, x, 504);
 	write(a.small, x + 34, 501, "Ajustes y DIP", SOFT);
-	const std::string keys = "SELECT + cuadrado: tamaño";
+	const std::string keys = "Jugando: SELECT + cuadrado, tamaño · SELECT + R, GPU o CPU";
 	write(a.small, 930 - width(a.small, keys), 501, keys, MISSING);
 }
 // A game's settings: its test menu, its switches and what's kept

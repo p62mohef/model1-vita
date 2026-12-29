@@ -133,6 +133,112 @@ struct quad_maker
 };
 }
 
+// ---- The backdrops that scroll (a panorama; or a map stretched across, as the games' are in play): the chip has them
+// whole, and each row of the picture is a strip of them. The rest are images as they come out (make_row): still ones,
+// mostly, and sharper.
+bool model1::strips_do(const backdrop_plan &p, bool stretch) const
+{
+	if (p.pieces.size() > 2048) return false;              // (a row shows twice at most: two backdrops fit in STRIPS)
+	if (p.sky) return !stretch && p.sky_rows <= model1_gpu_out::SKY_H;
+	return stretch;
+}
+
+// What of its map isn't there yet, or not as it is now
+void model1::note_strips(const backdrop_plan &p)
+{
+	if (p.sky) {
+		if (m_gpu_sky_gen == p.sky_gen) return;
+		m_gpu_sky_gen = p.sky_gen;
+		for (int y = 0; y < p.sky_rows; y += 8) m_gpu_map_jobs.push_back({ 4, y, std::min(p.sky_rows, y + 8), p.sky });
+		return;
+	}
+	const segas24_tile::tile_row *last = nullptr;
+	for (const auto &q : p.pieces) {
+		if (q.tiles == last) continue;
+		last = q.tiles;
+		const auto [map, ty] = m_tiles.place(q.tiles);
+		auto &made = m_gpu_map_rows[map][ty];
+		const std::pair<uint64_t, uint64_t> now{ m_tiles.row_changes(map, ty) + 1, p.revision.palette };
+		if (made == now) continue;
+		made = now;
+		m_gpu_map_jobs.push_back({ map, ty * 8, ty * 8 + 8, nullptr });
+	}
+}
+
+void model1::make_map(const gpu_map_job &j)
+{
+	const bool sky = j.sky != nullptr;
+	const int n = sky ? 2048 : 512, w = sky ? model1_gpu_out::SKY_W : model1_gpu_out::MAP_W;
+	const uint32_t *const pens = m_plan_pens.data();
+	uint32_t row[2048 + 2];
+	for (int y = j.y0; y < j.y1; y++) {
+		if (sky) memcpy(row + 1, j.sky + size_t(y) * n, size_t(n) * 4);
+		else { const uint16_t *const from = m_tiles.map_row(j.map, y); for (int x = 0; x < n; x++) row[1 + x] = pens[from[x] & 0x1fff]; }
+		row[0] = row[n]; row[n + 1] = row[1];
+		uint32_t *const to = picture_gpu->maps[j.map];
+		memcpy(to + size_t(y) * w, row, size_t(n + 2) * 4);
+		if (!sky && y == 0) memcpy(to + size_t(n) * w, row, size_t(n + 2) * 4);
+	}
+}
+
+// The strips of a backdrop, in `texels` from `first` on, and its plain colours as boxes: how many strips
+template <class BOX> int model1::draw_strips(const picture_op &o, int first, BOX box)
+{
+	using texel = model1_gpu_out::texel;
+	constexpr float HALF = 0.5f / 64;                          // (gxm.h, begin)
+	const backdrop_plan &p = *o.plan;
+	static thread_local std::vector<texel> made;
+	made.clear();
+	struct run { int which, first, count; };
+	std::vector<run> runs;
+	const float scale = float(m_fit_w) / (o.stretch ? SCREEN_W : SCREEN_W + 2 * m_ext);
+	const int left = o.stretch ? m_ext : 0;
+	const auto row_of = [&](const segas24_tile::row_piece &q, int &which, int &u, int &v) {
+		if (q.rgb) { const size_t at = size_t(q.rgb - p.sky); which = 4; v = int(at / 2048); u = int(at % 2048); }
+		else { which = m_tiles.place(q.tiles).first; v = int((q.pens - m_tiles.map_row(which, 0)) / 512); u = q.i; }
+	};
+	int asked = -1;
+	bool goes_on = false;                                      // the row below is the map's next one, in the same place
+	struct { int y0 = 0, y1 = 0, x = 0, n = 0; uint32_t colour = 0; } plain;
+	const auto paint = [&] { if (plain.y1 > plain.y0) box(std::lround((plain.x - left) * scale), plain.y0, std::lround((plain.x + plain.n - left) * scale), plain.y1, plain.colour); plain.y0 = plain.y1 = 0; };
+	for (int y = 0; y < m_fit_h; y++) {
+		const auto [ra, share, near] = m_fit_rows[y];
+		const auto *const q = p.pieces.data() + p.first[ra], *const end = p.pieces.data() + p.first[ra + 1];
+		if (share && asked != ra) {
+			asked = ra;
+			const auto *b = end, *const b_end = p.pieces.data() + p.first[ra + 2];
+			goes_on = b_end - b == end - q;
+			for (const auto *a = q; a < end && goes_on; a++, b++) {
+				goes_on = a->x == b->x && a->n == b->n && !a->pens == !b->pens && !a->rgb == !b->rgb && (a->pens || a->rgb);
+				if (!goes_on) break;
+				int wa, ua, va, wb, ub, vb;
+				row_of(*a, wa, ua, va); row_of(*b, wb, ub, vb);
+				goes_on = wa == wb && ua == ub && (vb == va + 1 || (wa < 4 && va == 511 && vb == 0));
+			}
+		}
+		for (const auto *a = q; a < end; a++) {
+			if (!a->pens && !a->rgb) {
+				if (plain.y1 == y && plain.x == a->x && plain.n == a->n && plain.colour == a->colour) { plain.y1++; continue; }
+				paint();
+				plain.y0 = y; plain.y1 = y + 1; plain.x = a->x; plain.n = a->n; plain.colour = a->colour;
+				continue;
+			}
+			int which, u, v;
+			row_of(*a, which, u, v);
+			const float W = which < 4 ? model1_gpu_out::MAP_W : model1_gpu_out::SKY_W, H = which < 4 ? model1_gpu_out::MAP_H : model1_gpu_out::SKY_H;
+			const float x1 = (a->x - left) * scale, x2 = (a->x + a->n - left) * scale, u1 = (u + 1 + HALF) / W, u2 = (u + 1 + a->n + HALF) / W;
+			const float at = (v + 0.5f + (share && goes_on ? share / 256.0f : 0) + HALF) / H;
+			if (runs.empty() || runs.back().which != which) runs.push_back({ which, first + int(made.size() / 4), 0 });
+			runs.back().count++;
+			made.insert(made.end(), { { x1, float(y), 0.5f, u1, at }, { x2, float(y), 0.5f, u2, at }, { x2, float(y + 1), 0.5f, u2, at }, { x1, float(y + 1), 0.5f, u1, at } });
+		}
+	}
+	paint();
+	memcpy(picture_gpu->texels + size_t(first) * 4, made.data(), made.size() * sizeof made[0]);
+	for (const run &r : runs) picture_gpu->strips(r.which, r.first, r.count);
+	return int(made.size() / 4);
+}
+
 // Whether this picture goes that way, and its layers' and backdrops' work, for whoever is free while the 3D is walked
 bool model1::start_gpu()
 {
@@ -148,18 +254,20 @@ bool model1::start_gpu()
 	m_ahead_ops = m_draw_ops;
 	fit_begin();
 	const int layers = int(m_fit_jobs.size());
-	m_gpu_plan_jobs.clear();
+	m_gpu_plan_jobs.clear(); m_gpu_map_jobs.clear();
 	for (const picture_op &o : m_ahead_ops) {
 		if (o.what != picture_op::LAYER || !o.plan) continue;
 		backdrop_plan &p = m_plans[o.plan - m_plans];
+		if ((p.strips = strips_do(p, o.stretch))) { note_strips(p); continue; }
 		if (p.made && p.made_as == o.stretch) continue;
 		p.made = true; p.made_as = o.stretch;
 		for (int y = 0; y < SCREEN_H; y += FIT_ROWS) m_gpu_plan_jobs.push_back({ &o, y });
 	}
-	const int all = layers + int(m_gpu_plan_jobs.size());
-	row_pool::get().spare(all, all, [this, layers](int i) {
+	const int plans = layers + int(m_gpu_plan_jobs.size()), all = plans + int(m_gpu_map_jobs.size());
+	row_pool::get().spare(all, all, [this, layers, plans](int i) {
 		if (i < layers) { fit_do(i); return; }
 		const uint64_t t0 = phases.now ? phases.now() : 0;
+		if (i >= plans) { make_map(m_gpu_map_jobs[i - plans]); if (phases.now) m_part_us[PART_PUT] += phases.now() - t0; return; }
 		const fit_job &j = m_gpu_plan_jobs[i - layers];
 		const backdrop_plan &p = *j.o->plan;
 		uint32_t *const px = picture_gpu->layers[8 + (&p - m_plans)];
@@ -275,13 +383,15 @@ void model1::draw_gpu()
 
 	const uint64_t t0 = phases.now ? phases.now() : 0;
 	int space = used;                            // (a few more, for the plain ones)
-	const auto box = [&](int x1, int x2, uint32_t c) {
-		if (space >= model1_gpu_out::QUADS || x1 >= x2) return;
+	const auto rect = [&](int x1, int y1, int x2, int y2, uint32_t c) {
+		if (space >= model1_gpu_out::QUADS || x1 >= x2 || y1 >= y2) return;
 		c = 0xff000000 | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
 		model1_gpu_out::corner *k = gpu.corners + size_t(space) * 4;
-		k[0] = { float(x1), 0, 0.5f, c }; k[1] = { float(x2), 0, 0.5f, c }; k[2] = { float(x2), float(m_fit_h), 0.5f, c }; k[3] = { float(x1), float(m_fit_h), 0.5f, c };
+		k[0] = { float(x1), float(y1), 0.5f, c }; k[1] = { float(x2), float(y1), 0.5f, c }; k[2] = { float(x2), float(y2), 0.5f, c }; k[3] = { float(x1), float(y2), 0.5f, c };
 		gpu.quads(space++, 1, false);
 	};
+	const auto box = [&](int x1, int x2, uint32_t c) { rect(x1, 0, x2, m_fit_h, c); };
+	int strips = 0;
 	if (int(m_gpu_v.size()) != m_fit_h) { m_gpu_v.resize(m_fit_h); for (int y = 0; y < m_fit_h; y++) m_gpu_v[y] = m_fit_rows[y].from + 0.5f + m_fit_rows[y].share / 256.0f; }
 	gpu.begin(m_gpu_v.data());
 	int alpha = -1, alpha_op = -1;               // what the picture's alpha holds
@@ -298,7 +408,8 @@ void model1::draw_gpu()
 		else if (o.what == picture_op::SIDES) {
 			const int cols = SCREEN_W + 2 * m_ext;
 			box(0, m_ext * m_fit_w / cols, 0); box(((m_ext + SCREEN_W) * m_fit_w + cols - 1) / cols, m_fit_w, 0);
-		} else if (o.what == picture_op::LAYER) {
+		} else if (o.what == picture_op::LAYER && o.plan && o.plan->strips) strips += draw_strips(o, strips, rect);
+		else if (o.what == picture_op::LAYER) {
 			uint64_t there[model1_gpu_out::H];
 			const uint64_t *const some = o.plan ? o.plan->some.data() : m_fit_layers[o.layer].some.data();
 			const uint64_t whole_row = ~0ull >> (64 - m_fit_w / 16);

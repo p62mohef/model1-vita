@@ -17,7 +17,7 @@ El repo original no está copiado: `patches/apply.py` guarda sólo los cambios q
 
 ## Estado
 
-Medido en una Vita a 444 MHz, dibujando la CPU: Virtua Racing y Star Wars van al 95-101 % de su velocidad. En Virtua Racing se ven unas 20 imágenes por segundo en carrera, y en Star Wars entre 32 y 47. El dibujo con el chip gráfico funciona en el emulador Vita3K y está pendiente de medir en la consola.
+Medido en una Vita a 444 MHz, Virtua Racing y Star Wars van al 95-101 % de su velocidad. Con el chip gráfico, Virtua Racing se ve casi siempre entre 35 y 47 imágenes por segundo (con la CPU eran unas 20 en carrera; la recreativa da 57,5). Star Wars en vuelo, Virtua Fighter, Wing War y NetMerc están pendientes de medir con él.
 
 ## Compilar
 
